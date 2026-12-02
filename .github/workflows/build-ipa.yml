@@ -1,0 +1,82 @@
+name: Build unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build unsigned IPA
+    runs-on: macos-15
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Locate Xcode project
+        run: |
+          set -euo pipefail
+          PROJECT_PATH="$(find . -maxdepth 3 -type d -name 'NeonStack.xcodeproj' | head -n 1)"
+          if [ -z "$PROJECT_PATH" ]; then
+            echo "未找到 NeonStack.xcodeproj，请确认已把项目文件上传到仓库。"
+            exit 1
+          fi
+          echo "PROJECT_PATH=$PROJECT_PATH" >> "$GITHUB_ENV"
+          echo "使用工程: $PROJECT_PATH"
+          xcodebuild -version
+
+      - name: Build app without signing
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project "$PROJECT_PATH" \
+            -scheme NeonStack \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS="" \
+            build
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          APP_PATH="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/NeonStack.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "构建产物中未找到 NeonStack.app"
+            exit 1
+          fi
+          rm -rf "$RUNNER_TEMP/Payload"
+          mkdir -p "$RUNNER_TEMP/Payload"
+          cp -R "$APP_PATH" "$RUNNER_TEMP/Payload/NeonStack.app"
+          cd "$RUNNER_TEMP"
+          rm -f NeonStack-unsigned.ipa
+          zip -qry NeonStack-unsigned.ipa Payload
+          ls -lh NeonStack-unsigned.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NeonStack-unsigned-ipa
+          path: ${{ runner.temp }}/NeonStack-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Write job summary
+        run: |
+          {
+            echo "## 构建成功"
+            echo ""
+            echo "- 在本次运行页面底部的 **Artifacts** 中下载 \`NeonStack-unsigned-ipa\`"
+            echo "- 这是未签名的 ipa，请用 Windows 上的 **Sideloadly** 或 **AltStore** 配合你的 Apple ID 签名后安装"
+            echo "- 免费 Apple ID 签名 7 天有效，到期重新签名即可"
+          } >> "$GITHUB_STEP_SUMMARY"
