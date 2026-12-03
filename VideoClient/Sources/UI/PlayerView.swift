@@ -1,9 +1,8 @@
 import SwiftUI
 import AVKit
 import AVFoundation
-import MediaPlayer
+import Combine
 
-/// 自绘播放器：AVPlayerLayer + 自己的控件，替掉系统那套笨重的播放器界面
 final class PlayerHolder: ObservableObject {
     @Published var player: AVPlayer?
 }
@@ -18,56 +17,42 @@ struct PlayerView: View {
     @State private var loading = true
 
     @State private var isPlaying = false
-    @State private var progress: Double = 0          // 0...1
+    @State private var progress: Double = 0
     @State private var duration: Double = 0
     @State private var currentTime: Double = 0
     @State private var scrubbing = false
 
     @State private var speed: Float = 1.0
-    @State private var fill = false
+    @State private var isFullscreen = false
     @State private var showUI = true
     @State private var retryCount = 0
     @State private var hideTask: Task<Void, Never>?
 
-    private let timer = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
+    private let timer = Timer.publish(every: 0.4, on: .main, in: .common).autoconnect()
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
 
             if let player = holder.player {
-                VideoSurface(player: player, fill: fill)
+                VideoSurface(player: player, fill: isFullscreen)
                     .ignoresSafeArea()
-                    .onTapGesture(count: 2) {
-                        handleDoubleTap()
-                    }
-                    .onTapGesture {
-                        toggleUI()
-                    }
+                    .onTapGesture(count: 2) { seekBy(10) }
+                    .onTapGesture { toggleUI() }
             }
 
-            if loading {
-                ProgressView().tint(.white)
-            }
-
-            if let errorText {
-                errorView(errorText)
-            }
-
-            if showUI {
-                controls
-                    .transition(.opacity)
-            }
+            if loading { ProgressView().tint(.white) }
+            if let errorText { errorView(errorText) }
+            if showUI { controls.transition(.opacity) }
         }
         .statusBarHidden(true)
-        .onReceive(timer) { _ in
-            updateProgress()
+        .onAppear(perform: setupAudioSession)
+        .onDisappear(perform: teardown)
+        .onReceive(timer) { _ in tick() }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { note in
+            handleInterruption(note)
         }
         .task { await load() }
-        .onDisappear {
-            holder.player?.pause()
-            hideTask?.cancel()
-        }
     }
 
     // MARK: - 控件
@@ -88,13 +73,13 @@ struct PlayerView: View {
     }
 
     private var topBar: some View {
-        HStack(spacing: 12) {
-            Button { dismiss() } label: {
+        HStack(spacing: 10) {
+            Button { close() } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 15, weight: .bold))
                     .foregroundColor(.white)
                     .frame(width: 34, height: 34)
-                    .background(Color.white.opacity(0.12))
+                    .background(Color.white.opacity(0.14))
                     .clipShape(Circle())
             }
 
@@ -108,8 +93,7 @@ struct PlayerView: View {
             Menu {
                 ForEach([0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { rate in
                     Button {
-                        speed = Float(rate)
-                        applySpeed()
+                        setSpeed(Float(rate))
                     } label: {
                         if abs(Double(speed) - rate) < 0.01 {
                             Label(String(format: "%.2gx", rate), systemImage: "checkmark")
@@ -124,18 +108,18 @@ struct PlayerView: View {
                     .foregroundColor(.white)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
-                    .background(Color.white.opacity(0.12))
+                    .background(Color.white.opacity(0.14))
                     .clipShape(Capsule())
             }
 
-            Button {
-                fill.toggle()
-            } label: {
-                Image(systemName: fill ? "rectangle.arrowtriangle.2.inward" : "rectangle.arrowtriangle.2.outward")
+            Button { toggleFullscreen() } label: {
+                Image(systemName: isFullscreen
+                      ? "arrow.down.right.and.arrow.up.left"
+                      : "arrow.up.left.and.arrow.down.right")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundColor(.white)
                     .frame(width: 34, height: 34)
-                    .background(Color.white.opacity(0.12))
+                    .background(Color.white.opacity(0.14))
                     .clipShape(Circle())
             }
         }
@@ -158,31 +142,31 @@ struct PlayerView: View {
     }
 
     private var bottomBar: some View {
-        VStack(spacing: 6) {
-            HStack(spacing: 10) {
-                Text(timeText(currentTime))
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundColor(.white.opacity(0.85))
+        HStack(spacing: 10) {
+            Text(timeText(currentTime))
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundColor(.white.opacity(0.85))
+                .frame(width: 46, alignment: .leading)
 
-                Slider(value: Binding(
-                    get: { progress },
-                    set: { v in
-                        progress = v
-                        currentTime = v * duration
-                    }
-                ), in: 0...1, onEditingChanged: { editing in
-                    scrubbing = editing
-                    if !editing { seek(to: progress * duration) }
-                })
-                .tint(.white)
+            Slider(value: Binding(
+                get: { progress },
+                set: { v in
+                    progress = v
+                    currentTime = v * duration
+                }
+            ), in: 0...1, onEditingChanged: { editing in
+                scrubbing = editing
+                if !editing { seek(to: progress * duration) }
+            })
+            .tint(.white)
 
-                Text(timeText(duration))
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundColor(.white.opacity(0.85))
-            }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 12)
+            Text(timeText(duration))
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundColor(.white.opacity(0.85))
+                .frame(width: 46, alignment: .trailing)
         }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 14)
     }
 
     private func errorView(_ msg: String) -> some View {
@@ -198,80 +182,40 @@ struct PlayerView: View {
             HStack(spacing: 16) {
                 Button("重试") { Task { await load() } }
                     .buttonStyle(.borderedProminent)
-                Button("关闭") { dismiss() }
+                Button("关闭") { close() }
                     .buttonStyle(.bordered)
             }
         }
     }
 
-    // MARK: - 逻辑
+    // MARK: - 生命周期
 
-    private func timeText(_ t: Double) -> String {
-        guard t.isFinite, t >= 0 else { return "00:00" }
-        let s = Int(t)
-        if s >= 3600 {
-            return String(format: "%d:%02d:%02d", s / 3600, (s % 3600) / 60, s % 60)
-        }
-        return String(format: "%02d:%02d", s / 60, s % 60)
+    private func setupAudioSession() {
+        let s = AVAudioSession.sharedInstance()
+        try? s.setCategory(.playback, mode: .moviePlayback, options: [])
+        try? s.setActive(true)
+        UIApplication.shared.isIdleTimerDisabled = true
     }
 
-    private func togglePlay() {
-        guard let p = holder.player else { return }
-        if p.timeControlStatus == .playing {
-            p.pause()
-            isPlaying = false
-        } else {
-            p.play()
-            applySpeed()
-            isPlaying = true
-        }
-    }
-
-    private func toggleUI() {
-        withAnimation(.easeInOut(duration: 0.2)) { showUI.toggle() }
-        if showUI { scheduleHide() }
-    }
-
-    private func scheduleHide() {
+    private func teardown() {
+        holder.player?.pause()
+        holder.player = nil
         hideTask?.cancel()
-        hideTask = Task {
-            try? await Task.sleep(nanoseconds: 3_500_000_000)
-            guard !Task.isCancelled else { return }
-            await MainActor.run {
-                withAnimation(.easeInOut(duration: 0.25)) { showUI = false }
-            }
+        NotificationCenter.default.post(name: Notification.Name("PlayerClosed"), object: nil)
+        OrientationController.shared.set(.portrait)
+        UIApplication.shared.isIdleTimerDisabled = false
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    private func close() {
+        if isFullscreen {
+            isFullscreen = false
+            OrientationController.shared.set(.portrait)
         }
+        dismiss()
     }
 
-    private func handleDoubleTap() {
-        guard let p = holder.player else { return }
-        let target = max(0, p.currentTime().seconds + 10)
-        seek(to: target)
-    }
-
-    private func seek(to seconds: Double) {
-        guard let p = holder.player else { return }
-        p.seek(to: CMTime(seconds: seconds, preferredTimescale: 600),
-               toleranceBefore: .zero, toleranceAfter: .zero)
-        currentTime = seconds
-        if duration > 0 { progress = min(1, seconds / duration) }
-    }
-
-    private func updateProgress() {
-        guard let p = holder.player, !scrubbing else { return }
-        let t = p.currentTime().seconds
-        if t.isFinite {
-            currentTime = t
-            if duration > 0 { progress = min(1, max(0, t / duration)) }
-        }
-        isPlaying = p.timeControlStatus == .playing
-    }
-
-    private func applySpeed() {
-        guard let p = holder.player else { return }
-        if #available(iOS 16.0, *) { p.defaultRate = speed }
-        if p.timeControlStatus == .playing { p.rate = speed }
-    }
+    // MARK: - 播放逻辑
 
     private func load() async {
         loading = true
@@ -285,7 +229,7 @@ struct PlayerView: View {
             item.preferredForwardBufferDuration = 5
 
             let player = AVPlayer(playerItem: item)
-            player.automaticallyWaitsToMinimizeStalling = false
+            player.automaticallyWaitsToMinimizeStalling = true
             holder.player = player
 
             duration = await durationOf(asset)
@@ -293,7 +237,7 @@ struct PlayerView: View {
             isPlaying = true
             applySpeed()
             scheduleHide()
-            watchForFailure(item, player: player)
+            watchForStall(item, player: player)
         } catch {
             errorText = error.localizedDescription
         }
@@ -312,21 +256,127 @@ struct PlayerView: View {
         }
     }
 
-    private func watchForFailure(_ item: AVPlayerItem, player: AVPlayer) {
+    private func togglePlay() {
+        guard let p = holder.player else { return }
+        if p.timeControlStatus == .playing {
+            p.pause()
+            isPlaying = false
+        } else {
+            p.play()
+            applySpeed()
+            isPlaying = true
+        }
+    }
+
+    private func setSpeed(_ v: Float) {
+        speed = v
+        applySpeed()
+        scheduleHide()
+    }
+
+    private func applySpeed() {
+        guard let p = holder.player else { return }
+        if #available(iOS 16.0, *) { p.defaultRate = speed }
+        if p.timeControlStatus == .playing || isPlaying {
+            p.rate = speed
+        }
+    }
+
+    /// 倍速会被播放器在某些情况下重置，这里盯着重新设回去
+    private func tick() {
+        guard let p = holder.player, !scrubbing else { return }
+        let t = p.currentTime().seconds
+        if t.isFinite {
+            currentTime = t
+            if duration > 0 { progress = min(1, max(0, t / duration)) }
+        }
+        let playing = p.timeControlStatus == .playing
+        if playing != isPlaying { isPlaying = playing }
+        if playing, abs(p.rate - speed) > 0.01 {
+            p.rate = speed
+        }
+    }
+
+    private func seek(to seconds: Double) {
+        guard let p = holder.player else { return }
+        p.seek(to: CMTime(seconds: max(0, seconds), preferredTimescale: 600),
+               toleranceBefore: .zero, toleranceAfter: .zero)
+        currentTime = seconds
+        if duration > 0 { progress = min(1, max(0, seconds / duration)) }
+    }
+
+    private func seekBy(_ delta: Double) {
+        guard let p = holder.player else { return }
+        seek(to: p.currentTime().seconds + delta)
+        scheduleHide()
+    }
+
+    private func handleInterruption(_ note: Notification) {
+        guard let info = note.userInfo,
+              let raw = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+        if type == .ended {
+            try? AVAudioSession.sharedInstance().setActive(true)
+            holder.player?.play()
+            applySpeed()
+        }
+    }
+
+    /// 长视频卡顿/掉线时自动恢复播放
+    private func watchForStall(_ item: AVPlayerItem, player: AVPlayer) {
         Task {
-            try? await Task.sleep(nanoseconds: 6_000_000_000)
-            guard player === holder.player else { return }
-            if item.status == .failed || (player.timeControlStatus == .paused && player.currentTime().seconds < 0.2) {
-                if retryCount < 2 {
-                    retryCount += 1
-                    await load()
+            for _ in 0..<120 {
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                guard player === holder.player else { return }
+                if item.status == .failed {
+                    if retryCount < 2 {
+                        retryCount += 1
+                        await load()
+                    }
+                    return
+                }
+                if player.timeControlStatus == .paused, player.rate == 0, isPlaying {
+                    player.play()
+                    applySpeed()
                 }
             }
         }
     }
+
+    private func toggleUI() {
+        withAnimation(.easeInOut(duration: 0.2)) { showUI.toggle() }
+        if showUI { scheduleHide() }
+    }
+
+    private func scheduleHide() {
+        hideTask?.cancel()
+        hideTask = Task {
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                withAnimation(.easeInOut(duration: 0.25)) { showUI = false }
+            }
+        }
+    }
+
+    private func toggleFullscreen() {
+        isFullscreen.toggle()
+        OrientationController.shared.set(isFullscreen
+            ? .landscapeRight
+            : .portrait)
+        scheduleHide()
+    }
+
+    private func timeText(_ t: Double) -> String {
+        guard t.isFinite, t >= 0 else { return "00:00" }
+        let s = Int(t)
+        if s >= 3600 {
+            return String(format: "%d:%02d:%02d", s / 3600, (s % 3600) / 60, s % 60)
+        }
+        return String(format: "%02d:%02d", s / 60, s % 60)
+    }
 }
 
-/// 只负责显示画面和手势，控件全部自己画
 struct VideoSurface: UIViewRepresentable {
     let player: AVPlayer
     let fill: Bool
