@@ -6,6 +6,9 @@ on:
     branches:
       - main
       - master
+    paths:
+      - 'NeonStack/**'
+      - 'NeonStack.xcodeproj/**'
 
 permissions:
   contents: write

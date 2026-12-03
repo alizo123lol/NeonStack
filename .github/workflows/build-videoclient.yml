@@ -1,0 +1,98 @@
+name: Build VideoClient IPA
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'VideoClient/**'
+      - '.github/workflows/build-videoclient.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build VideoClient IPA
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: |
+          set -euo pipefail
+          xcodegen --version || brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: VideoClient
+        run: |
+          set -euo pipefail
+          xcodegen generate
+          ls -la
+          xcodebuild -version
+
+      - name: Build app without signing
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project "$GITHUB_WORKSPACE/VideoClient/VideoClient.xcodeproj" \
+            -target VideoClient \
+            -configuration Release \
+            -sdk iphoneos \
+            SYMROOT="$RUNNER_TEMP/vc-build" \
+            OBJROOT="$RUNNER_TEMP/vc-obj" \
+            SWIFT_VERSION=5.0 \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS="" \
+            build
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          APP_PATH="$RUNNER_TEMP/vc-build/Release-iphoneos/VideoClient.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "构建产物中未找到 VideoClient.app"
+            find "$RUNNER_TEMP/vc-build" -maxdepth 3 -name "*.app" || true
+            exit 1
+          fi
+          rm -rf "$RUNNER_TEMP/Payload"
+          mkdir -p "$RUNNER_TEMP/Payload"
+          cp -R "$APP_PATH" "$RUNNER_TEMP/Payload/VideoClient.app"
+          cd "$RUNNER_TEMP"
+          rm -f VideoClient-unsigned.ipa
+          zip -qry VideoClient-unsigned.ipa Payload
+          ls -lh VideoClient-unsigned.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VideoClient-unsigned-ipa
+          path: ${{ runner.temp }}/VideoClient-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish public release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="videoclient-${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
+          gh release create "$TAG" "$RUNNER_TEMP/VideoClient-unsigned.ipa" \
+            --title "VideoClient 构建 ${GITHUB_RUN_NUMBER}" \
+            --notes "未签名 IPA，下载后使用 Sideloadly / AltStore 自签安装。"
+
+      - name: Write job summary
+        run: |
+          {
+            echo "## VideoClient 构建成功"
+            echo ""
+            echo "- 未签名 ipa，用 **Sideloadly** 配合 Apple ID 签名安装"
+            echo "- 免费 Apple ID 签名 7 天有效，到期重新签名即可"
+          } >> "$GITHUB_STEP_SUMMARY"
