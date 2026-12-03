@@ -1,21 +1,25 @@
 import SwiftUI
 import UIKit
 
-/// 自己实现的封面加载：用 URLSession 直接拿 Data 再解码，
-/// 支持内存缓存、失败重试、错误上报（方便调试）。
+/// 图片加载器。
+/// 服务端返回的图片是做过异或处理的（前 4 字节不是 RIFF/JPEG/PNG），
+/// 这里下载后先判断、必要时还原再解码。
 final class ImageLoader: ObservableObject {
 
     static let shared = ImageLoader()
 
+    /// 还原用的密钥
+    private let xorKey = Array("2020-zq3-888".utf8)
+
     private let cache = NSCache<NSString, UIImage>()
-    private var session: URLSession
+    private let session: URLSession
 
     @Published var lastError: String?
 
     private init() {
         let cfg = URLSessionConfiguration.default
-        cfg.timeoutIntervalForRequest = 15
-        cfg.requestCachePolicy = .returnCacheDataElseLoad
+        cfg.timeoutIntervalForRequest = 20
+        cache.countLimit = 300
         session = URLSession(configuration: cfg)
     }
 
@@ -29,30 +33,71 @@ final class ImageLoader: ObservableObject {
             completion(img)
             return
         }
+
         var req = URLRequest(url: url)
-        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
+        req.setValue("okhttp/4.9.3", forHTTPHeaderField: "User-Agent")
 
         session.dataTask(with: req) { [weak self] data, resp, err in
             guard let self else { return }
+
             if let err {
-                DispatchQueue.main.async { self.lastError = "\(url.lastPathComponent) 失败: \(err.localizedDescription)" }
+                self.report("\(url.lastPathComponent) 失败: \(err.localizedDescription)")
                 completion(nil)
                 return
             }
             if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                DispatchQueue.main.async { self.lastError = "\(url.lastPathComponent) HTTP \(http.statusCode)" }
+                self.report("\(url.lastPathComponent) HTTP \(http.statusCode)")
                 completion(nil)
                 return
             }
-            guard let data, let img = UIImage(data: data) else {
-                DispatchQueue.main.async { self.lastError = "\(url.lastPathComponent) 解码失败 \(data?.count ?? 0)B" }
+            guard let data, data.count > 32 else {
+                self.report("\(url.lastPathComponent) 数据为空")
                 completion(nil)
                 return
             }
-            self.cache.setObject(img, forKey: key)
-            DispatchQueue.main.async { self.lastError = nil }
-            completion(img)
+
+            if let img = Self.decode(data, key: self.xorKey) {
+                self.cache.setObject(img, forKey: key)
+                self.report(nil)
+                completion(img)
+            } else {
+                self.report("\(url.lastPathComponent) 解码失败 \(data.count)B")
+                completion(nil)
+            }
         }.resume()
+    }
+
+    private func report(_ msg: String?) {
+        DispatchQueue.main.async { self.lastError = msg }
+    }
+
+    // MARK: - 解码
+
+    private static func looksLikeImage(_ d: Data) -> Bool {
+        guard d.count > 12 else { return false }
+        let b = [UInt8](d.prefix(12))
+        let riff = b[0] == 0x52 && b[1] == 0x49 && b[2] == 0x46 && b[3] == 0x46
+        let webp = b[8] == 0x57 && b[9] == 0x45 && b[10] == 0x42 && b[11] == 0x50
+        let jpeg = b[0] == 0xFF && b[1] == 0xD8
+        let png = b[0] == 0x89 && b[1] == 0x50 && b[2] == 0x4E && b[3] == 0x47
+        let gif = b[0] == 0x47 && b[1] == 0x49 && b[2] == 0x46
+        return (riff && webp) || jpeg || png || gif
+    }
+
+    static func decode(_ data: Data, key: [UInt8]) -> UIImage? {
+        if looksLikeImage(data), let img = UIImage(data: data) {
+            return img
+        }
+        // 还原
+        var bytes = [UInt8](data)
+        guard !key.isEmpty else { return nil }
+        for i in 0..<bytes.count {
+            bytes[i] ^= key[i % key.count]
+        }
+        let plain = Data(bytes)
+        if let img = UIImage(data: plain) { return img }
+        // 部分格式（动图）UIImage 可能只支持首帧，再试一次
+        return UIImage(data: plain)
     }
 }
 

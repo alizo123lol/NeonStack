@@ -17,6 +17,7 @@ struct PlayerView: View {
     @State private var fill = false          // false = 等比留黑边，true = 铺满
     @State private var showUI = true
     @State private var speed: Float = 1.0
+    @State private var retryCount = 0
 
     var body: some View {
         ZStack {
@@ -132,8 +133,23 @@ struct PlayerView: View {
             holder.player = player
             player.play()
             applySpeed()
+            watchForFailure(item, player: player)
         } catch {
             errorText = error.localizedDescription
+        }
+    }
+
+    /// 首次播放偶尔会失败（网络/解析时序），自动重来一次
+    private func watchForFailure(_ item: AVPlayerItem, player: AVPlayer) {
+        Task {
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            guard player === holder.player else { return }
+            if item.status == .failed || player.timeControlStatus == .paused && player.currentTime().seconds < 0.1 {
+                if retryCount < 2 {
+                    retryCount += 1
+                    await load()
+                }
+            }
         }
     }
 

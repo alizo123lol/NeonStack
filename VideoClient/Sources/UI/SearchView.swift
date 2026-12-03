@@ -11,6 +11,7 @@ struct SearchView: View {
     @State private var errorText: String?
     @State private var selected: VideoItem?
     @FocusState private var focused: Bool
+    @AppStorage("onlyPlayable") private var onlyPlayable = true
 
     var body: some View {
         NavigationView {
@@ -103,12 +104,13 @@ struct SearchView: View {
         let target = reset ? 1 : page + 1
         do {
             let feed = try await FeedService.search(keyword: kw, page: target)
+            let usable = onlyPlayable ? await FeedService.filterPlayable(feed.items) : feed.items
             if reset {
-                items = feed.items
+                items = usable
                 page = 1
             } else {
                 let ids = Set(items.map(\.id))
-                items.append(contentsOf: feed.items.filter { !ids.contains($0.id) })
+                items.append(contentsOf: usable.filter { !ids.contains($0.id) })
                 page = target
             }
             searched = true
