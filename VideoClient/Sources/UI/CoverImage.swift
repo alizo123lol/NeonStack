@@ -1,15 +1,10 @@
 import SwiftUI
 import UIKit
 
-/// 图片加载器。
-/// 服务端返回的图片是做过异或处理的（前 4 字节不是 RIFF/JPEG/PNG），
-/// 这里下载后先判断、必要时还原再解码。
+/// 图片加载器：保留给调试用，正常情况下封面走首帧抽取或占位卡。
 final class ImageLoader: ObservableObject {
 
     static let shared = ImageLoader()
-
-    /// 还原用的密钥
-    private let xorKey = Array("2020-zq3-888".utf8)
 
     private let cache = NSCache<NSString, UIImage>()
     private let session: URLSession
@@ -18,8 +13,7 @@ final class ImageLoader: ObservableObject {
 
     private init() {
         let cfg = URLSessionConfiguration.default
-        cfg.timeoutIntervalForRequest = 20
-        cache.countLimit = 300
+        cfg.timeoutIntervalForRequest = 12
         session = URLSession(configuration: cfg)
     }
 
@@ -33,15 +27,13 @@ final class ImageLoader: ObservableObject {
             completion(img)
             return
         }
-
         var req = URLRequest(url: url)
         req.setValue("okhttp/4.9.3", forHTTPHeaderField: "User-Agent")
 
         session.dataTask(with: req) { [weak self] data, resp, err in
             guard let self else { return }
-
             if let err {
-                self.report("\(url.lastPathComponent) 失败: \(err.localizedDescription)")
+                self.report("\(url.lastPathComponent) \(err.localizedDescription)")
                 completion(nil)
                 return
             }
@@ -51,17 +43,16 @@ final class ImageLoader: ObservableObject {
                 return
             }
             guard let data, data.count > 32 else {
-                self.report("\(url.lastPathComponent) 数据为空")
+                self.report("\(url.lastPathComponent) 空数据")
                 completion(nil)
                 return
             }
-
-            if let img = Self.decode(data, key: self.xorKey) {
+            if ImageLoader.looksLikeImage(data), let img = UIImage(data: data) {
                 self.cache.setObject(img, forKey: key)
                 self.report(nil)
                 completion(img)
             } else {
-                self.report("\(url.lastPathComponent) 解码失败 \(data.count)B")
+                self.report("\(url.lastPathComponent) 非标准图片 \(data.count)B")
                 completion(nil)
             }
         }.resume()
@@ -71,9 +62,7 @@ final class ImageLoader: ObservableObject {
         DispatchQueue.main.async { self.lastError = msg }
     }
 
-    // MARK: - 解码
-
-    private static func looksLikeImage(_ d: Data) -> Bool {
+    static func looksLikeImage(_ d: Data) -> Bool {
         guard d.count > 12 else { return false }
         let b = [UInt8](d.prefix(12))
         let riff = b[0] == 0x52 && b[1] == 0x49 && b[2] == 0x46 && b[3] == 0x46
@@ -83,30 +72,16 @@ final class ImageLoader: ObservableObject {
         let gif = b[0] == 0x47 && b[1] == 0x49 && b[2] == 0x46
         return (riff && webp) || jpeg || png || gif
     }
-
-    static func decode(_ data: Data, key: [UInt8]) -> UIImage? {
-        if looksLikeImage(data), let img = UIImage(data: data) {
-            return img
-        }
-        // 还原
-        var bytes = [UInt8](data)
-        guard !key.isEmpty else { return nil }
-        for i in 0..<bytes.count {
-            bytes[i] ^= key[i % key.count]
-        }
-        let plain = Data(bytes)
-        if let img = UIImage(data: plain) { return img }
-        // 部分格式（动图）UIImage 可能只支持首帧，再试一次
-        return UIImage(data: plain)
-    }
 }
 
+/// 封面：优先用视频首帧（可开关），没有就显示渐变占位卡
 struct CoverImage: View {
-    let urlString: String
     let fallbackText: String
+    var tagText: String = ""
+    var video: VideoItem?
 
+    @AppStorage("frameCover") private var useFrame = false
     @State private var image: UIImage?
-    @State private var failed = false
 
     var body: some View {
         GeometryReader { geo in
@@ -119,6 +94,7 @@ struct CoverImage: View {
                         .clipped()
                 } else {
                     placeholder
+                        .frame(width: geo.size.width, height: geo.size.height)
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
@@ -126,35 +102,83 @@ struct CoverImage: View {
         .onAppear(perform: load)
     }
 
+    private var palette: [Color] {
+        let palettes: [[UInt32]] = [
+            [0x1F2A44, 0x2F4C8C],
+            [0x2B1B33, 0x5B2E6B],
+            [0x1B2E2E, 0x2E6B5B],
+            [0x33221B, 0x8C5A2F],
+            [0x2A1F2B, 0x6B3E5B],
+            [0x1B2333, 0x35507A],
+            [0x2F2A1B, 0x7A6A2F],
+            [0x1F2B33, 0x2E6B7A],
+        ]
+        let h = abs(fallbackText.hashValue)
+        let p = palettes[h % palettes.count]
+        return [Color(hex: p[0]), Color(hex: p[1])]
+    }
+
     private var placeholder: some View {
         ZStack {
-            LinearGradient(colors: [Color(white: 0.20), Color(white: 0.12)],
-                           startPoint: .topLeading, endPoint: .bottomTrailing)
-            if failed {
-                Text(String(fallbackText.prefix(1)))
-                    .font(.system(size: 34, weight: .semibold))
-                    .foregroundColor(.white.opacity(0.25))
-            } else {
-                ProgressView().tint(.white.opacity(0.4))
+            LinearGradient(colors: palette, startPoint: .topLeading, endPoint: .bottomTrailing)
+
+            GeometryReader { g in
+                Path { path in
+                    let w = g.size.width, h = g.size.height
+                    var x: CGFloat = -h
+                    while x < w {
+                        path.move(to: CGPoint(x: x, y: h))
+                        path.addLine(to: CGPoint(x: x + h, y: 0))
+                        x += 28
+                    }
+                }
+                .stroke(Color.white.opacity(0.04), lineWidth: 1)
+            }
+
+            VStack(spacing: 8) {
+                ZStack {
+                    Circle()
+                        .stroke(Color.white.opacity(0.22), lineWidth: 1.2)
+                        .frame(width: 46, height: 46)
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 17))
+                        .foregroundColor(.white.opacity(0.55))
+                        .offset(x: 1.5)
+                }
+                if !tagText.isEmpty {
+                    Text(tagText)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(.white.opacity(0.55))
+                        .lineLimit(1)
+                        .padding(.horizontal, 8)
+                }
             }
         }
     }
 
     private func load() {
-        guard image == nil, let url = URL(string: urlString), !urlString.isEmpty else {
-            if urlString.isEmpty { failed = true }
-            return
-        }
-        if let cached = ImageLoader.shared.cached(url) {
+        guard image == nil, useFrame, let video else { return }
+        if let cached = FrameCoverLoader.shared.cached(video.id) {
             image = cached
             return
         }
-        ImageLoader.shared.load(url) { img in
-            if let img {
-                withAnimation(.easeIn(duration: 0.2)) { image = img }
-            } else {
-                failed = true
-            }
+        FrameCoverLoader.shared.load(video) { img in
+            guard let img else { return }
+            withAnimation(.easeIn(duration: 0.2)) { image = img }
         }
+    }
+}
+
+// MARK: - 颜色工具
+
+extension Color {
+    init(hex: UInt32) {
+        self.init(
+            .sRGB,
+            red: Double((hex >> 16) & 0xFF) / 255,
+            green: Double((hex >> 8) & 0xFF) / 255,
+            blue: Double(hex & 0xFF) / 255,
+            opacity: 1
+        )
     }
 }

@@ -13,6 +13,7 @@ struct FeedView: View {
     @State private var showSearch = false
 
     @AppStorage("onlyPlayable") private var onlyPlayable = true
+    @AppStorage("frameCover") private var frameCover = false
 
     var body: some View {
         NavigationView {
@@ -81,6 +82,13 @@ struct FeedView: View {
 
     private var menuButton: some View {
         Menu {
+            Menu {
+                Button(frameCover ? "关闭（显示渐变卡）" : "开启（消耗流量）") {
+                    frameCover.toggle()
+                }
+            } label: {
+                Text(frameCover ? "封面：视频抽帧" : "封面：渐变卡")
+            }
             Button(onlyPlayable ? "显示全部（含受限内容）" : "只看可播放") {
                 onlyPlayable.toggle()
                 Task { await reload() }
@@ -145,7 +153,7 @@ struct VideoCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            CoverImage(urlString: item.cover, fallbackText: item.title)
+            CoverImage(fallbackText: item.title, tagText: item.author, video: item)
                 .frame(height: 170)
                 .frame(maxWidth: .infinity)
                 .cornerRadius(10)
