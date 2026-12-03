@@ -10,37 +10,64 @@ struct VideoItem: Identifiable {
     var isPremium: Bool
     var raw: JSON
 
-    static func from(_ j: JSON) -> VideoItem? {
-        let id = j.str("videoId") ?? j.str("id")
-        guard let id else { return nil }
-        let covers = j.listDicts("authCoverImg")
-        var cover = j.str("cover") ?? ""
-        if cover.isEmpty, let arr = j.array("authCoverImg"), let first = arr.first as? String {
+    /// cdn 用于把相对封面路径拼成完整地址
+    static func from(_ j: JSON, cdn: String = "") -> VideoItem? {
+        guard let id = j.str("videoId") ?? j.str("id") else { return nil }
+
+        var cover = ""
+
+        // 1. 服务端已经给好的带鉴权封面
+        if let arr = j.array("authCoverImg"), let first = arr.first as? String, !first.isEmpty {
             cover = first
         }
-        if cover.isEmpty, let c = covers.first?.str("url") {
-            cover = c
+        // 2. 相对路径 + 图片 CDN
+        if cover.isEmpty, let arr = j.array("coverImg"), let first = arr.first as? String, !first.isEmpty {
+            cover = first.hasPrefix("http") ? first : cdn + first
         }
+        // 3. 其它可能的字段
+        if cover.isEmpty {
+            cover = j.str("cover") ?? j.str("coverUrl") ?? ""
+        }
+
+        var title = j.str("title") ?? j.str("name") ?? "未命名"
+        if title.count > 40 {
+            title = String(title.prefix(40)) + "..."
+        }
+
+        var tags = ""
+        if let arr = j.array("tagTitles") {
+            tags = arr.compactMap { $0 as? String }.joined(separator: " · ")
+        }
+
         return VideoItem(
             id: id,
-            title: j.str("title") ?? j.str("name") ?? "未命名",
+            title: title,
             cover: cover,
-            author: j.str("nickName") ?? j.str("userName") ?? "",
-            isPremium: (j.int("isVip") ?? 0) > 0,
+            author: tags,
+            isPremium: false,
             raw: j
         )
     }
 }
 
+struct FeedPage {
+    let items: [VideoItem]
+    let total: Int
+}
+
 enum FeedService {
 
-    static func guessLike(videoId: String = "822929", page: Int = 1, size: Int = 20) async throws -> [VideoItem] {
+    /// 服务端单页最多给 8 条，翻页取更多
+    static func guessLike(seed: String = "822929", page: Int = 1, size: Int = 20) async throws -> FeedPage {
         let r = try await APIClient.shared.get(Config.Path.guessLike,
-                                               params: ["videoId": videoId,
+                                               params: ["videoId": seed,
                                                         "page": "\(page)",
                                                         "pageSize": "\(size)"])
-        let arr = r.path("data", "data") as? [Any]
-        return (arr ?? []).compactMap { ($0 as? JSON).flatMap(VideoItem.from) }
+        let data = r.dict("data") ?? [:]
+        let cdn = data.str("authImageCdn") ?? data.str("domain") ?? ""
+        let raw = data.array("data") ?? []
+        let items = raw.compactMap { ($0 as? JSON).flatMap { VideoItem.from($0, cdn: cdn) } }
+        return FeedPage(items: items, total: data.int("total") ?? items.count)
     }
 
     static func detail(id: String) async throws -> JSON {
@@ -51,6 +78,49 @@ enum FeedService {
     static func canWatch(id: String) async throws -> JSON {
         let r = try await APIClient.shared.get(Config.Path.canWatch, params: ["videoId": id])
         return r.dict("data") ?? r
+    }
+
+    // MARK: - 可播放性筛选
+
+    private static var playableCache: [String: Bool] = [:]
+
+    /// 单个视频是否可播。网络异常时返回 true，避免误杀。
+    static func isPlayable(_ id: String) async -> Bool {
+        if let cached = playableCache[id] { return cached }
+        do {
+            let meta = try await canWatch(id: id)
+            let ok = meta.bool("canWatch") ?? true
+            playableCache[id] = ok
+            return ok
+        } catch {
+            return true
+        }
+    }
+
+    /// 并发探测并过滤，返回可播放的子集
+    static func filterPlayable(_ items: [VideoItem], concurrency: Int = 6) async -> [VideoItem] {
+        var out: [VideoItem] = []
+        var index = 0
+        while index < items.count {
+            let end = min(index + concurrency, items.count)
+            let chunk = Array(items[index..<end])
+
+            let flags = await withTaskGroup(of: (Int, Bool).self) { group -> [(Int, Bool)] in
+                for (offset, item) in chunk.enumerated() {
+                    group.addTask { (offset, await isPlayable(item.id)) }
+                }
+                var result: [(Int, Bool)] = []
+                for await pair in group { result.append(pair) }
+                return result
+            }
+
+            let allowed = Set(flags.filter { $0.1 }.map { $0.0 })
+            for (offset, item) in chunk.enumerated() where allowed.contains(offset) {
+                out.append(item)
+            }
+            index = end
+        }
+        return out
     }
 }
 
@@ -70,16 +140,23 @@ enum MediaResolver {
         guard let token = APIClient.shared.token else { throw APIError.business("没有 token") }
 
         let meta = try await FeedService.canWatch(id: video.id)
+
+        // 服务端明确说不能看：常见于需要积分 / 开通的内容
+        if let can = meta.bool("canWatch"), can == false {
+            let reason = meta.int("reasonType") ?? 0
+            throw APIError.business("该视频需要解锁后才能观看（reason=\(reason)）")
+        }
+
         guard let path = meta.str("videoUrl"), !path.isEmpty else {
-            throw APIError.business("can/watch 没给 videoUrl：\(meta)")
+            throw APIError.business("没有拿到播放地址")
         }
         let authKey = meta.str("authKey") ?? ""
 
         let timeResp = try await APIClient.shared.get(Config.Path.playTime)
-        let ts = timeResp.path("data", "timestamp") as? Int ?? Int(Date().timeIntervalSince1970)
+        let ts = (timeResp.path("data", "timestamp") as? Int) ?? Int(Date().timeIntervalSince1970)
 
         let keyResp = try await APIClient.shared.get(Config.Path.playSign)
-        let signKey = (keyResp.dict("data")?.str("signKey")) ?? ""
+        let signKey = keyResp.dict("data")?.str("signKey") ?? ""
 
         let nonce = UUID().uuidString.lowercased()
         let domain = cdnDomainDefault
