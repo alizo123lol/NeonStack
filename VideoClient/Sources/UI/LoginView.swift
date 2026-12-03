@@ -61,12 +61,21 @@ struct LoginView: View {
 struct DebugView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject var session: SessionStore
+    @ObservedObject private var imgLoader = ImageLoader.shared
     @State private var base = Config.apiBase
     @State private var tokenText = APIClient.shared.token ?? ""
 
     var body: some View {
         NavigationView {
             Form {
+                Section("封面调试") {
+                    Text(imgLoader.lastError ?? "无错误")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundColor(imgLoader.lastError == nil ? .secondary : .red)
+                    Text("设备号: \(Config.deviceID)")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundColor(.secondary)
+                }
                 Section("API BASE") {
                     TextField("https://...", text: $base)
                         .textInputAutocapitalization(.never)

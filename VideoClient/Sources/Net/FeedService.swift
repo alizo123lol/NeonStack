@@ -122,6 +122,52 @@ enum FeedService {
         }
         return out
     }
+    // MARK: - 分类 / 搜索
+
+    struct Category: Identifiable {
+        let id: Int
+        let title: String
+    }
+
+    static func categories() async throws -> [Category] {
+        let r = try await APIClient.shared.get(Config.Path.classifyList)
+        let arr = (r.path("data") as? [Any]) ?? []
+        return arr.compactMap { item -> Category? in
+            guard let d = item as? JSON,
+                  let id = d.int("classifyId"),
+                  let title = d.str("classifyTitle") else { return nil }
+            return Category(id: id, title: title)
+        }
+    }
+
+    static func classifyVideos(classifyId: Int, page: Int = 1, size: Int = 20) async throws -> FeedPage {
+        let r = try await APIClient.shared.get(Config.Path.classifyVideos,
+                                               params: ["classifyId": "\(classifyId)",
+                                                        "sortType": "1",
+                                                        "page": "\(page)",
+                                                        "pageSize": "\(size)"])
+        return parsePage(r)
+    }
+
+    static func search(keyword: String, page: Int = 1, size: Int = 20) async throws -> FeedPage {
+        let r = try await APIClient.shared.get(Config.Path.search,
+                                               params: ["keyword": keyword,
+                                                        "page": "\(page)",
+                                                        "pageSize": "\(size)"])
+        let data = r.dict("data") ?? [:]
+        let cdn = data.str("domain") ?? data.str("authImageCdn") ?? ""
+        let raw = data.array("videoList") ?? []
+        let items = raw.compactMap { ($0 as? JSON).flatMap { VideoItem.from($0, cdn: cdn) } }
+        return FeedPage(items: items, total: data.int("count") ?? items.count)
+    }
+
+    private static func parsePage(_ r: JSON) -> FeedPage {
+        let data = r.dict("data") ?? [:]
+        let cdn = data.str("authImageCdn") ?? data.str("domain") ?? ""
+        let raw = data.array("data") ?? []
+        let items = raw.compactMap { ($0 as? JSON).flatMap { VideoItem.from($0, cdn: cdn) } }
+        return FeedPage(items: items, total: data.int("total") ?? items.count)
+    }
 }
 
 /// 播放链路：取时间和密钥 → HMAC 签名 → 请求 m3u8 列表
@@ -144,7 +190,7 @@ enum MediaResolver {
         // 服务端明确说不能看：常见于需要积分 / 开通的内容
         if let can = meta.bool("canWatch"), can == false {
             let reason = meta.int("reasonType") ?? 0
-            throw APIError.business("该视频需要解锁后才能观看（reason=\(reason)）")
+            throw APIError.business("该视频需要开通后才能观看（reason=\(reason)）")
         }
 
         guard let path = meta.str("videoUrl"), !path.isEmpty else {

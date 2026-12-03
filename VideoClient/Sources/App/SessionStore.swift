@@ -51,7 +51,16 @@ struct RootView: View {
 
     var body: some View {
         Group {
-            if session.isLoggedIn { FeedView() } else { LoginView() }
+            if session.isLoggedIn {
+                TabView {
+                    FeedView()
+                        .tabItem { Label("推荐", systemImage: "play.rectangle.fill") }
+                    CategoryView()
+                        .tabItem { Label("分类", systemImage: "square.grid.2x2.fill") }
+                }
+            } else {
+                LoginView()
+            }
         }
     }
 }

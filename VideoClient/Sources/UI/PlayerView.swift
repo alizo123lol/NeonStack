@@ -16,6 +16,7 @@ struct PlayerView: View {
     @State private var loading = true
     @State private var fill = false          // false = 等比留黑边，true = 铺满
     @State private var showUI = true
+    @State private var speed: Float = 1.0
 
     var body: some View {
         ZStack {
@@ -68,6 +69,25 @@ struct PlayerView: View {
 
                         Spacer()
 
+                        Menu {
+                            ForEach([0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { rate in
+                                Button {
+                                    speed = Float(rate)
+                                    applySpeed()
+                                } label: {
+                                    if abs(Double(speed) - rate) < 0.01 {
+                                        Label(String(format: "%.2gx", rate), systemImage: "checkmark")
+                                    } else {
+                                        Text(String(format: "%.2gx", rate))
+                                    }
+                                }
+                            }
+                        } label: {
+                            Text(speed == 1.0 ? "倍速" : String(format: "%.2gx", speed))
+                                .font(.footnote.bold())
+                                .foregroundColor(.white.opacity(0.9))
+                        }
+
                         Button {
                             fill.toggle()
                         } label: {
@@ -111,8 +131,19 @@ struct PlayerView: View {
             player.rate = 1.0
             holder.player = player
             player.play()
+            applySpeed()
         } catch {
             errorText = error.localizedDescription
+        }
+    }
+
+    private func applySpeed() {
+        guard let player = holder.player else { return }
+        if #available(iOS 16.0, *) {
+            player.defaultRate = speed
+        }
+        if player.timeControlStatus == .playing {
+            player.rate = speed
         }
     }
 }

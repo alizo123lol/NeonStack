@@ -25,6 +25,9 @@ enum Config {
         static let playTime   = "/api/v2/m3u8/play/time"    // 服务器时间
         static let playSign   = "/api/v2/m3u8/play/signKey" // 签名密钥
         static let play       = "/api/v2/m3u8/play"         // ?path&token&ts&nonce&sign&domain&authKey
+        static let classifyList = "/api/video/classifyList"
+        static let classifyVideos = "/api/video/getClassifyVideos"
+        static let search     = "/api/search/keyWord"
     }
 
     // MARK: - 请求头（全部必需，缺了会被区别对待）
