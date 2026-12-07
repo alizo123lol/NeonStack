@@ -5,7 +5,8 @@ struct BrowserScreen: View {
     @AppStorage("siteURL") private var siteURL: String = "https://9jhfb13kj.fzce44pz.work"
     @StateObject private var controller = WebController()
     @State private var showSetup = false
-    @State private var showMenu = false
+    @State private var showBar = false
+    @State private var hideTask: Task<Void, Never>?
 
     var body: some View {
         Group {
@@ -35,76 +36,93 @@ struct BrowserScreen: View {
     private var browser: some View {
         ZStack(alignment: .top) {
             WebContainer(controller: controller)
-                .ignoresSafeArea(edges: .bottom)
+                .ignoresSafeArea()
 
-            topOverlay
+            VStack(spacing: 6) {
+                handle
+                if showBar { bar.transition(.move(edge: .top).combined(with: .opacity)) }
+                Spacer()
+            }
+            .padding(.top, 6)
+            .animation(.easeOut(duration: 0.2), value: showBar)
         }
         .background(Color.black)
-        .statusBarHidden(false)
     }
 
-    private var topOverlay: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 18) {
-                Button { controller.goBack() } label: {
-                    Image(systemName: "chevron.left")
-                        .opacity(controller.canGoBack ? 1 : 0.25)
-                }
-                .disabled(!controller.canGoBack)
+    // MARK: - 顶部小把手
 
-                Button { controller.goForward() } label: {
-                    Image(systemName: "chevron.right")
-                        .opacity(controller.canGoForward ? 1 : 0.25)
-                }
-                .disabled(!controller.canGoForward)
+    private var handle: some View {
+        Capsule()
+            .fill(Color.white.opacity(0.28))
+            .frame(width: 42, height: 5)
+            .padding(.vertical, 8)
+            .padding(.horizontal, 30)
+            .contentShape(Rectangle())
+            .onTapGesture { toggleBar() }
+    }
 
-                Spacer()
+    private var bar: some View {
+        HStack(spacing: 22) {
+            Button { controller.goBack() } label: {
+                Image(systemName: "chevron.left")
+                    .opacity(controller.canGoBack ? 1 : 0.3)
+            }
+            .disabled(!controller.canGoBack)
 
-                Text(controller.pageTitle)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
+            Button { controller.goForward() } label: {
+                Image(systemName: "chevron.right")
+                    .opacity(controller.canGoForward ? 1 : 0.3)
+            }
+            .disabled(!controller.canGoForward)
 
-                Spacer()
-
-                Button { controller.reload() } label: {
-                    if controller.isLoading {
-                        ProgressView().scaleEffect(0.7)
-                    } else {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                }
-
-                Menu {
-                    Button("回到首页") { controller.goHome(siteURL) }
-                    Button("更换网址") { showSetup = true }
-                    Button("在 Safari 中打开") {
-                        if let u = WebController.normalize(controller.currentURL) {
-                            UIApplication.shared.open(u)
-                        }
-                    }
-                    Divider()
-                    Button("清除缓存", role: .destructive) { clearCache() }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
+            Button { controller.reload() } label: {
+                if controller.isLoading {
+                    ProgressView().scaleEffect(0.65)
+                } else {
+                    Image(systemName: "arrow.clockwise")
                 }
             }
-            .font(.system(size: 17))
-            .foregroundColor(.primary)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .background(.ultraThinMaterial)
 
-            GeometryReader { geo in
-                Rectangle()
-                    .fill(Color.accentColor)
-                    .frame(width: geo.size.width * controller.progress, height: 2)
-                    .animation(.easeOut(duration: 0.2), value: controller.progress)
-                    .opacity(controller.isLoading ? 1 : 0)
+            Button { controller.goHome(siteURL) } label: {
+                Image(systemName: "house")
             }
-            .frame(height: 2)
 
-            Spacer()
+            Menu {
+                Button("更换网址") { showSetup = true }
+                Button("在 Safari 中打开") {
+                    if let u = WebController.normalize(controller.currentURL) {
+                        UIApplication.shared.open(u)
+                    }
+                }
+                Button("清除缓存", role: .destructive) { clearCache() }
+            } label: {
+                Image(systemName: "ellipsis")
+            }
+        }
+        .font(.system(size: 16, weight: .medium))
+        .foregroundColor(.primary)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 10)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().stroke(Color.white.opacity(0.08), lineWidth: 1))
+        .shadow(color: .black.opacity(0.25), radius: 12, y: 4)
+    }
+
+    // MARK: - 逻辑
+
+    private func toggleBar() {
+        showBar.toggle()
+        if showBar { scheduleHide() }
+    }
+
+    private func scheduleHide() {
+        hideTask?.cancel()
+        hideTask = Task {
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                withAnimation(.easeOut(duration: 0.25)) { showBar = false }
+            }
         }
     }
 

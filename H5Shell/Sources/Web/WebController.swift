@@ -47,7 +47,6 @@ final class WebController: NSObject, ObservableObject {
                                        injectionTime: .atDocumentStart,
                                        forMainFrameOnly: false))
         conf.userContentController = ucc
-        AdBlocker.install(on: ucc)
 
         webView = WKWebView(frame: .zero, configuration: conf)
         super.init()
@@ -138,14 +137,6 @@ extension WebController: WKNavigationDelegate {
         // 新窗口在当前页打开
         if navigationAction.targetFrame == nil {
             webView.load(navigationAction.request)
-            decisionHandler(.cancel)
-            return
-        }
-
-        // 拦自动跳转：主框架、非用户点击、且跳去站外 → 一律取消
-        let isUserTap = navigationAction.navigationType == .linkActivated
-        let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? false
-        if isMainFrame, !isUserTap, let host = url.host, let ownHost = webView.url?.host, host != ownHost {
             decisionHandler(.cancel)
             return
         }
